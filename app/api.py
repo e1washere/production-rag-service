@@ -116,10 +116,8 @@ def get_llm() -> callable:
         return provider.generate
 
     except Exception as e:
-        logger.warning(f"Failed to initialize LLM provider: {e}, falling back to mock")
-        from app.llm_providers import MockProvider
-
-        return MockProvider().generate
+        logger.error("Failed to initialize configured LLM provider")
+        raise RuntimeError("Configured LLM provider unavailable") from e
 
 
 # Observability setup
@@ -209,7 +207,7 @@ async def query(request: QueryRequest):
         result = pipeline.run(request.question, llm, request.top_k)
 
         # Log request
-        logger.info(f"Processed query: {request.question[:100]}...")
+        logger.info("Processed RAG query")
 
         # Handle both dict and Document objects in contexts
         contexts = []
@@ -243,7 +241,7 @@ async def query(request: QueryRequest):
         )
     except Exception as e:
         logger.error(f"Query processing failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Internal service error")
 
 
 @app.get("/stats")
@@ -260,7 +258,7 @@ async def get_stats():
         }
     except Exception as e:
         logger.error(f"Failed to get stats: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Internal service error")
 
 
 if __name__ == "__main__":
