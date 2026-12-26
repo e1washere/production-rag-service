@@ -1,14 +1,17 @@
 """RAG Pipeline implementation with FAISS indexing and retrieval."""
 
+from __future__ import annotations
+
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import faiss
-import mlflow
 import numpy as np
-from sentence_transformers import SentenceTransformer
+
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
 
 from app.config import settings
 
@@ -45,8 +48,10 @@ class RAGPipeline:
         """
         self.embedding_model_name = embedding_model or settings.embedding_model
         self.index_dir = Path(index_dir or settings.index_dir)
-        self.chunk_size = chunk_size or settings.chunk_size
-        self.chunk_overlap = chunk_overlap or settings.chunk_overlap
+        self.chunk_size = settings.chunk_size if chunk_size is None else chunk_size
+        self.chunk_overlap = settings.chunk_overlap if chunk_overlap is None else chunk_overlap
+        if self.chunk_size <= 0 or not 0 <= self.chunk_overlap < self.chunk_size:
+            raise ValueError("chunk_overlap must be non-negative and smaller than chunk_size")
 
         # Lazy loading components
         self._embedder: SentenceTransformer | None = None
@@ -60,6 +65,8 @@ class RAGPipeline:
     def embedder(self) -> SentenceTransformer:
         """Lazy load the sentence transformer embedder."""
         if self._embedder is None:
+            from sentence_transformers import SentenceTransformer
+
             self._embedder = SentenceTransformer(self.embedding_model_name)
         return self._embedder
 
@@ -179,7 +186,7 @@ class RAGPipeline:
         dimension = embeddings.shape[1]
         self._index = faiss.IndexFlatIP(
             dimension
-        )  # Inner product for cosine similarity
+        )  # Inner product; scores are not automatically cosine similarities
         self._index.add(embeddings.astype("float32"))
 
         # Save index and documents
@@ -198,21 +205,27 @@ class RAGPipeline:
         Returns:
             List of top-k documents with scores
         """
+        if k <= 0:
+            raise ValueError("k must be positive")
+        if not self.documents:
+            return []
+
         # Encode query
         query_embedding = self.embedder.encode([query])
 
         # Search index
         scores, indices = self.index.search(
-            np.array(query_embedding).astype("float32"), k
+            np.array(query_embedding).astype("float32"), min(k, len(self.documents))
         )
 
         # Return documents with scores
         results = []
         for score, idx in zip(scores[0], indices[0], strict=False):
-            if idx < len(self.documents):
+            if 0 <= idx < len(self.documents):
                 doc = self.documents[idx]
-                doc.metadata["score"] = float(score)
-                results.append(doc)
+                results.append(Document(doc.id, doc.text, {**doc.metadata, "score": float(score)}))
+            if len(results) >= k:
+                break
 
         return results
 
@@ -262,6 +275,8 @@ class RAGPipeline:
         # Log metrics to MLflow if configured
         if settings.mlflow_tracking_uri:
             try:
+                import mlflow
+
                 mlflow.log_metric("latency_retrieve_ms", retrieve_time)
                 mlflow.log_metric("latency_generate_ms", generate_time)
                 mlflow.log_metric("total_latency_ms", total_time)
